@@ -5,7 +5,7 @@ Catch missing platform packages in npm lockfile changes before running
 needed on another. See [npm #4828](https://github.com/npm/cli/issues/4828)
 and [npm #7961](https://github.com/npm/cli/issues/7961).
 
-Optional Lock Gap reads only the lockfile. It follows nested and hoisted
+By default Optional Lock Gap reads only the lockfile. It follows nested and hoisted
 package locations, so an unrelated copy under a sibling dependency cannot
 hide a missing package. It needs no node_modules, registry or npm process.
 
@@ -47,9 +47,39 @@ JSON findings include alias and pin for exact aliases. Use these to locate
 the expected package in your lockfile.
 
 This pattern occurs in the Codex CLI. A [reported stale Windows binary](https://github.com/openai/codex/issues/19824)
-illustrates why versions matter. This tool inspects the project lockfile
-only. It cannot diagnose a global install or detect stale files on disk
-when the lockfile is correct.
+illustrates why versions matter. Lockfile checks cannot detect stale
+files on disk. Use the separate installed check below.
+
+## Check an installed package
+
+If a CLI fails after installation, choose the optional dependency your
+platform actually needs from the wrapper's package.json. For example, for
+a Windows x64 global Codex installation that declares this alias, run in
+PowerShell with the same npm installation that installed the CLI.
+
+```powershell
+$modules = npm.cmd root -g
+python optional_gap.py --installed "$modules" "@openai/codex" "@openai/codex-win32-x64" --json
+```
+
+For local installs pass the path to node_modules instead. OWNER is a
+top-level package directory name. DEPENDENCY must be declared with an
+exact version or exact npm alias. The checker reads package.json files
+(up to 1 MiB each) under the wrapper's node_modules, its scope's
+node_modules if scoped, then the supplied root. The first existing slot
+wins even if incomplete. JSON installed.slot is relative to the root,
+or null when missing.
+
+Exit 0 means the requested name and version match. Exit 1 flags missing,
+incomplete (no package.json), name-unverified or alias-unverified (wrong
+package name), or pin-unverified (wrong or absent version). Exit 2 covers
+invalid manifests, unsupported specs, undeclared dependencies and usage
+errors. Omit lockfile and --baseline in this mode.
+
+Use a trusted, stable directory. Filesystem links may be followed and
+case matching depends on the filesystem. This check does not select a
+platform, search above the root, emulate linked workspaces, verify binary
+contents or execute the installed package.
 
 ## Try a missing dependency
 
@@ -76,7 +106,7 @@ review version and integrity changes and test on the affected platform.
 Optional packages can be intentionally absent. Review findings before
 blocking a change.
 
-## Reading results
+## Reading lockfile results
 
 * Exit 0 means no outstanding findings, including when checked is zero.
 * Exit 1 means one or more findings. Exit 2 means usage or input error.

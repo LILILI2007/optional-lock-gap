@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from optional_gap import scan, compare
+from optional_gap import scan, compare, installed
 
 
 def owner(spec="1.2.3"):
@@ -14,6 +14,83 @@ def owner(spec="1.2.3"):
 
 ROOT = "node_modules/@os/tool"
 GOOD = {"version": "1.2.3"}
+
+
+class Installed(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "node_modules"
+        self.owner = self.root / "@org/cli"
+        self.inner = self.owner / "node_modules/@os/tool"
+        self.outer = self.root / "@os/tool"
+        self.write(self.owner, owner("npm:engine@1.2.3-linux-x64"))
+        self.good = dict(name="engine", version="1.2.3-linux-x64")
+        self.args = [str(self.root), "@org/cli", "@os/tool"]
+
+    def write(self, directory, data):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "package.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def cli(self, *extra):
+        return subprocess.run([sys.executable, str(Path(__file__).with_name("optional_gap.py")),
+                               "--installed", *self.args, "--json", *extra], capture_output=True)
+
+    def test_outer(self):
+        self.write(self.outer, self.good)
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["installed"]["slot"], "@os/tool")
+
+    def test_shadowed(self):
+        self.write(self.outer, self.good)
+        self.write(self.inner, dict(self.good, version="1.2.2-linux-x64"))
+        result = self.cli()
+        self.assertEqual(result.returncode, 1)
+        row, = json.loads(result.stdout)["findings"]
+        self.assertEqual(row["rule"], "pin-unverified")
+        self.assertEqual(row["slot"], "@org/cli/node_modules/@os/tool")
+
+    def test_scope(self):
+        self.write(self.root / "@org/node_modules/@os/tool", self.good)
+        self.assertFalse(installed(*self.args)["findings"])
+
+    def test_missing(self):
+        self.write(self.root.parent / "other/node_modules/@os/tool", self.good)
+        self.assertEqual(installed(*self.args)["findings"][0]["rule"], "missing")
+
+    def test_incomplete(self):
+        self.write(self.outer, self.good)
+        self.inner.mkdir(parents=True)
+        self.assertEqual(installed(*self.args)["findings"][0]["rule"], "incomplete")
+
+    def test_identity(self):
+        self.write(self.outer, dict(self.good, name="@os/tool"))
+        self.assertEqual(installed(*self.args)["findings"][0]["rule"], "alias-unverified")
+        self.write(self.owner, owner())
+        self.write(self.outer, dict(name="other", version="1.2.3"))
+        self.assertEqual(installed(*self.args)["findings"][0]["rule"], "name-unverified")
+
+    def test_bad_inputs(self):
+        for invalid in ("..", "@scope/..", "bad/name", "/a", "a:b", "a\\b"):
+            with self.assertRaises(ValueError):
+                installed(self.root, invalid, "pkg")
+        for spec in ("npm:engine@latest", "^1.2.3", "file:private"):
+            self.write(self.owner, owner(spec))
+            with self.assertRaises(ValueError):
+                installed(*self.args)
+
+    def test_invalid_manifest(self):
+        self.write(self.inner, [])
+        self.assertEqual(self.cli().returncode, 2)
+        self.write(self.inner, {"extra": "x" * (1024 * 1024)})
+        self.assertEqual(self.cli().returncode, 2)
+
+    def test_incompatible_options(self):
+        for args in [["--baseline", "old.json"], ["other.json"]]:
+            result = self.cli(*args)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b"--installed cannot", result.stderr)
 
 
 class Checks(unittest.TestCase):

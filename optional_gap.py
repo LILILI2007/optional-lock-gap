@@ -1,4 +1,4 @@
-"""Find missing optional dependencies in npm lockfiles without installing."""
+"""Find missing optional dependencies in npm lockfiles or check an installed package."""
 import argparse
 import json
 from pathlib import Path
@@ -120,20 +120,88 @@ def compare(filename, baseline=None):
     return report
 
 
+def manifest(path):
+    with (path / "package.json").open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("Manifest exceeds 1 MiB")
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    if not isinstance(data, dict):
+        raise ValueError("Expected a package manifest object")
+    return data
+
+
+def installed(modules, owner, name):
+    """Check one expressly required package in a trusted installation."""
+    for key in (owner, name):
+        if not ALIAS.fullmatch(key) or any(part.endswith(".") for part in key.split("/")):
+            raise ValueError("Expected a package name or @scope/package")
+    root = Path(modules)
+    wrapper = root / owner
+    deps = manifest(wrapper).get("optionalDependencies")
+    if not isinstance(deps, dict) or not isinstance(deps.get(name), str):
+        raise ValueError("No such optional dependency in wrapper manifest")
+    alias, pin = exact_spec(deps[name])
+    if pin is None:
+        raise ValueError("Installed checks require an exact version or exact npm alias")
+
+    # Include the scope directory if the owner is scoped. Stop at this
+    # installation even if the host has other node_modules above it.
+    parents = [wrapper]
+    if "/" in owner:
+        parents.append(wrapper.parent)
+    candidates = [path / "node_modules" / name for path in parents] + [root / name]
+    slot = None
+    rule = "missing"
+    for path in candidates:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        slot = path.relative_to(root).as_posix()
+        try:
+            target = manifest(path)
+        except (FileNotFoundError, NotADirectoryError):
+            rule = "incomplete"
+            break
+        if target.get("name") != (alias or name):
+            rule = "alias-unverified" if alias else "name-unverified"
+        elif target.get("version") != pin:
+            rule = "pin-unverified"
+        else:
+            rule = None
+        break
+    row = dict(owner=owner, dependency=name, slot=slot, pin=pin)
+    if alias:
+        row["alias"] = alias
+    return dict(checked=1, exact_pins=1, installed=row,
+                findings=[dict(row, rule=rule)] if rule else [])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("lockfile", nargs="?", default="package-lock.json")
+    parser.add_argument("lockfile", nargs="?", help="defaults to package-lock.json")
+    parser.add_argument("--installed", nargs=3, metavar=("MODULES", "OWNER", "DEPENDENCY"),
+                        help="require one exact optional package in a trusted node_modules")
     parser.add_argument("--baseline", help="suppress identical findings from another lockfile")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
-        report = compare(args.lockfile, args.baseline)
+        if args.installed:
+            if args.lockfile is not None or args.baseline is not None:
+                parser.error("--installed cannot be combined with a lockfile or --baseline")
+            report = installed(*args.installed)
+        else:
+            report = compare(args.lockfile or "package-lock.json", args.baseline)
     except (ValueError, OSError, RecursionError) as exc:
         print(ascii(str(exc)), file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(report, indent=2))
     else:
+        if "installed" in report and not report["findings"]:
+            match = report["installed"]
+            print("Matched", ascii(match["slot"]), match["pin"])
         for row in report["findings"]:
             print(ascii(row["owner"] or "."), row["rule"], ascii(row["dependency"]),
                   ascii(row["alias"]) if "alias" in row else "",
