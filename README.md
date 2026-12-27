@@ -81,6 +81,28 @@ case matching depends on the filesystem. This check does not select a
 platform, search above the root, emulate linked workspaces, verify binary
 contents or execute the installed package.
 
+### Check a required file
+
+A matching package.json can survive the loss of a native binary. If you
+know the file expected by the wrapper, add --require-file. For example,
+from a project with esbuild 0.25.12 installed on Windows x64, run
+
+```powershell
+python optional_gap.py --installed node_modules esbuild "@esbuild/win32-x64" --require-file esbuild.exe --json
+```
+
+The file must be a nonempty regular file in the selected package. A copy
+in another installation cannot satisfy the check. Package findings take
+priority. After a manifest match, exit 1 reports file-missing, file-empty
+or not-regular-file. JSON includes required_file in the installed record.
+Exit 0 requires both checks to pass.
+
+Supply one relative path with forward slashes, such as bin/tool. Use
+ASCII letters, digits and the characters _ ~ + . - within components.
+Empty components, trailing dots and Windows device names are rejected.
+Links are followed. A passing result says nothing about permissions,
+authenticity, architecture or whether the file will run.
+
 ## Try a missing dependency
 
 Save this minimal lockfile as example.json and run

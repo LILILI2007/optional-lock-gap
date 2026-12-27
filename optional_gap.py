@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import stat
 import sys
 
 
@@ -131,11 +132,28 @@ def manifest(path):
     return data
 
 
-def installed(modules, owner, name):
+def file_issue(path):
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return "file-missing"
+    if not stat.S_ISREG(info.st_mode):
+        return "not-regular-file"
+    if not info.st_size:
+        return "file-empty"
+    return None
+
+
+def installed(modules, owner, name, required_file=None):
     """Check one expressly required package in a trusted installation."""
     for key in (owner, name):
         if not ALIAS.fullmatch(key) or any(part.endswith(".") for part in key.split("/")):
             raise ValueError("Expected a package name or @scope/package")
+    if required_file is not None:
+        for part in required_file.split("/"):
+            if (not re.fullmatch(r"[A-Za-z0-9_~+.-]+", part) or part.endswith(".")
+                    or re.fullmatch(r"(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])", part.split(".")[0])):
+                raise ValueError("Expected a portable package-relative file path")
     root = Path(modules)
     wrapper = root / owner
     deps = manifest(wrapper).get("optionalDependencies")
@@ -169,9 +187,11 @@ def installed(modules, owner, name):
         elif target.get("version") != pin:
             rule = "pin-unverified"
         else:
-            rule = None
+            rule = file_issue(path / required_file) if required_file else None
         break
     row = dict(owner=owner, dependency=name, slot=slot, pin=pin)
+    if required_file:
+        row["required_file"] = required_file
     if alias:
         row["alias"] = alias
     return dict(checked=1, exact_pins=1, installed=row,
@@ -183,6 +203,8 @@ def main():
     parser.add_argument("lockfile", nargs="?", help="defaults to package-lock.json")
     parser.add_argument("--installed", nargs=3, metavar=("MODULES", "OWNER", "DEPENDENCY"),
                         help="require one exact optional package in a trusted node_modules")
+    parser.add_argument("--require-file", metavar="PATH",
+                        help="require a nonempty regular file inside the installed dependency")
     parser.add_argument("--baseline", help="suppress identical findings from another lockfile")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -190,7 +212,9 @@ def main():
         if args.installed:
             if args.lockfile is not None or args.baseline is not None:
                 parser.error("--installed cannot be combined with a lockfile or --baseline")
-            report = installed(*args.installed)
+            report = installed(*args.installed, required_file=args.require_file)
+        elif args.require_file is not None:
+            parser.error("--require-file requires --installed")
         else:
             report = compare(args.lockfile or "package-lock.json", args.baseline)
     except (ValueError, OSError, RecursionError) as exc:
@@ -199,6 +223,8 @@ def main():
     if args.json:
         print(json.dumps(report, indent=2))
     else:
+        if args.require_file:
+            print("Required file:", ascii(args.require_file))
         if "installed" in report and not report["findings"]:
             match = report["installed"]
             print("Matched", ascii(match["slot"]), match["pin"])

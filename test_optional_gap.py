@@ -86,6 +86,43 @@ class Installed(unittest.TestCase):
         self.write(self.inner, {"extra": "x" * (1024 * 1024)})
         self.assertEqual(self.cli().returncode, 2)
 
+    def test_required_file(self):
+        self.write(self.outer, self.good)
+        payload = self.outer / "bin/tool.exe"
+        payload.parent.mkdir()
+        payload.write_bytes(b"placeholder")
+        result = self.cli("--require-file", "bin/tool.exe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["installed"]["required_file"], "bin/tool.exe")
+        self.write(self.inner, self.good)
+        result = self.cli("--require-file", "bin/tool.exe")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["findings"][0]["rule"], "file-missing")
+
+    def test_required_file_kind(self):
+        self.write(self.inner, self.good)
+        (self.inner / "empty").touch()
+        for name, rule in [("empty", "file-empty"), ("empty/bin", "file-missing"),
+                           ("absent", "file-missing"), ("folder", "not-regular-file")]:
+            (self.inner / "folder").mkdir(exist_ok=True)
+            self.assertEqual(installed(*self.args, name)["findings"][0]["rule"], rule)
+
+    def test_manifest_takes_priority(self):
+        self.write(self.outer, dict(self.good, version="2.0.0"))
+        self.assertEqual(installed(*self.args, "missing")["findings"][0]["rule"], "pin-unverified")
+
+    def test_file_path_validation(self):
+        for bad in ["", ".", "..", "/a", "a//b", "bin/../file", "C:/bin", "a:b",
+                    "a\\b", "NUL.txt", "bin/a.", "bin/COM1", "bin/./file"]:
+            with self.assertRaises(ValueError, msg=bad):
+                installed(*self.args, bad)
+
+    def test_file_needs_installed(self):
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("optional_gap.py")),
+                                 "--require-file", "index.js"], capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"--require-file requires", result.stderr)
+
     def test_incompatible_options(self):
         for args in [["--baseline", "old.json"], ["other.json"]]:
             result = self.cli(*args)
