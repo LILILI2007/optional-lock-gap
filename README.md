@@ -33,9 +33,23 @@ python optional_gap.py package-lock.json --baseline "$tmp/base.json" --json
 ```
 
 Only new findings affect the exit code in this mode. Identical owner
-location, dependency name, rule, slot and exact pin count as the same
+location, dependency name, rule, slot, alias and exact pin count as the same
 finding. Changes between two non-exact specs do not change this identity.
 Check the complete report when upgrading dependencies.
+
+## Check platform aliases after an upgrade
+
+A wrapper package can request a platform binary using an npm alias.
+For example, a declaration of "demo-win" as "npm:@demo/cli@2.0.0-win32-x64"
+requires a demo-win slot whose package name is @demo/cli and version is
+2.0.0-win32-x64. A record left at 1.9.0-win32-x64 yields pin-unverified.
+JSON findings include alias and pin for exact aliases. Use these to locate
+the expected package in your lockfile.
+
+This pattern occurs in the Codex CLI. A [reported stale Windows binary](https://github.com/openai/codex/issues/19824)
+illustrates why versions matter. This tool inspects the project lockfile
+only. It cannot diagnose a global install or detect stale files on disk
+when the lockfile is correct.
 
 ## Try a missing dependency
 
@@ -67,13 +81,16 @@ blocking a change.
 * Exit 0 means no outstanding findings, including when checked is zero.
 * Exit 1 means one or more findings. Exit 2 means usage or input error.
 * checked counts optionalDependencies entries across all packages, including
-  root and workspace records. exact_pins counts plain X.Y.Z specifications.
+  root and workspace records. exact_pins counts exact X.Y.Z versions,
+  including prereleases and exact npm aliases.
   suppressed counts baseline matches when a baseline is supplied.
 * missing means no slot was found. Search starts at the owner's node_modules
   and walks ancestor directories up to the project root. Paths are case
   sensitive. The empty owner string denotes the root.
 * broken-link means a linked slot lacks a directly referenced package
-  record in the same lockfile. pin-unverified means the nearest record
+  record in the same lockfile. alias-unverified means the locked package
+  name differs from the requested exact alias target. A missing name
+  defaults to the dependency key. pin-unverified means the nearest record
   lacks the requested exact version or has a different version. A nearer
   record shadows a matching ancestor.
 * Reports include package names and paths. Keep reports for private
@@ -83,8 +100,8 @@ blocking a change.
 
 Use npm lockfile v2 or v3 with a packages map and a root record, up to
 32 MiB, with project-relative forward-slash paths up to 4096 characters.
-External workspaces using parent paths are unsupported. Ranges, aliases,
-prerelease versions and file specs receive presence and link checks only.
+External workspaces using parent paths are unsupported. Ranges, tags, versions
+with build metadata (+suffix), non-exact aliases and file specs receive presence and link checks only.
 The tool checks declarations remaining in the lockfile. It cannot infer
 deleted declarations or validate registry contents, integrity, platform
 compatibility or npm's full dependency resolution. It scans all records

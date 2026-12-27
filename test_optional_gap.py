@@ -60,6 +60,41 @@ class Checks(unittest.TestCase):
         report = scan(self.write({"": owner("^1.0.0"), ROOT: {}}))
         self.assertEqual((report["exact_pins"], report["findings"]), (0, []))
 
+    def test_scoped_alias(self):
+        spec = owner("npm:@demo/cli@2.0.0-win32-x64")
+        target = {"name": "@demo/cli", "version": "2.0.0-win32-x64"}
+        data = {"": spec, ROOT: target}
+        self.assertEqual(scan(self.write(data)), dict(checked=1, exact_pins=1, findings=[]))
+        target["version"] = "1.9.0-win32-x64"
+        row, = scan(self.write(data))["findings"]
+        self.assertEqual((row["rule"], row["pin"], row["alias"]),
+                         ("pin-unverified", "2.0.0-win32-x64", "@demo/cli"))
+
+    def test_wrong_alias_name(self):
+        data = {"": owner("npm:engine@1.2.3"), ROOT: GOOD}
+        for target in [GOOD, dict(GOOD, name="other")]:
+            data[ROOT] = target
+            self.assertEqual(scan(self.write(data))["findings"][0]["rule"], "alias-unverified")
+        data[ROOT] = dict(GOOD, name="engine")
+        self.assertFalse(scan(self.write(data))["findings"])
+
+    def test_alias_baseline(self):
+        old = self.write({"": owner("npm:a@1.2.3")}).rename(self.path.with_name("old.json"))
+        current = self.write({"": owner("npm:b@1.2.3")})
+        report = compare(current, old)
+        self.assertEqual(report["suppressed"], 0)
+        self.assertEqual(report["findings"][0]["alias"], "b")
+
+    def test_prerelease(self):
+        data = {"": owner("1.2.3-beta.0"), ROOT: GOOD}
+        self.assertEqual(scan(self.write(data, 2))["findings"][0]["rule"], "pin-unverified")
+
+    def test_not_exact(self):
+        for spec in ["1.2.3-01", "1.2.3+build", "npm:engine@^1.2.3",
+                     "npm:@scope/cli@latest", "npm:foo/bar@1.2.3", "1.2.3-rc..2"]:
+            result = scan(self.write({"": owner(spec), ROOT: GOOD}))
+            self.assertEqual(result, dict(checked=1, exact_pins=0, findings=[]))
+
     def test_private_spec(self):
         self.write({"": owner("file:private-example")})
         for args in [[], ["--json"]]:
