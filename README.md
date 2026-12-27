@@ -1,0 +1,94 @@
+# Optional Lock Gap
+
+Catch missing platform packages in npm lockfile changes before running
+`npm ci`. A lockfile written on one platform can lose optional packages
+needed on another. See [npm #4828](https://github.com/npm/cli/issues/4828)
+and [npm #7961](https://github.com/npm/cli/issues/7961).
+
+Optional Lock Gap reads only the lockfile. It follows nested and hoisted
+package locations, so an unrelated copy under a sibling dependency cannot
+hide a missing package. It needs no node_modules, registry or npm process.
+
+## Install and run
+
+Download and extract the source ZIP from Releases. Copy `optional_gap.py`
+anywhere. Use Python 3.9 or later with the standard library. On Windows
+you can substitute `py` for `python`.
+
+From the directory containing package-lock.json, run
+
+```sh
+python optional_gap.py
+python optional_gap.py package-lock.json --json
+```
+
+For a pull request, save the base revision's lockfile separately. For
+example, in a POSIX shell at the repository root with origin/main fetched,
+use a fresh temporary directory to avoid overwriting tracked files.
+
+```sh
+tmp=$(mktemp -d) || exit 2
+git show origin/main:package-lock.json > "$tmp/base.json" || exit 2
+python optional_gap.py package-lock.json --baseline "$tmp/base.json" --json
+```
+
+Only new findings affect the exit code in this mode. Identical owner
+location, dependency name, rule, slot and exact pin count as the same
+finding. Changes between two non-exact specs do not change this identity.
+Check the complete report when upgrading dependencies.
+
+## Try a missing dependency
+
+Save this minimal lockfile as example.json and run
+`python optional_gap.py example.json --json`.
+
+```json
+{
+  "lockfileVersion": 3,
+  "packages": {
+    "": {},
+    "node_modules/demo": {
+      "optionalDependencies": {"@demo/linux-x64": "1.0.0"}
+    }
+  }
+}
+```
+
+Expect exit 1 and one `missing` finding owned by node_modules/demo.
+In the example, adding `"node_modules/@demo/linux-x64": {"version": "1.0.0"}`
+as a sibling record inside packages clears the finding. For a real project,
+restore a known good lockfile or regenerate in a clean disposable checkout,
+review version and integrity changes and test on the affected platform.
+Optional packages can be intentionally absent. Review findings before
+blocking a change.
+
+## Reading results
+
+* Exit 0 means no outstanding findings, including when checked is zero.
+* Exit 1 means one or more findings. Exit 2 means usage or input error.
+* checked counts optionalDependencies entries across all packages, including
+  root and workspace records. exact_pins counts plain X.Y.Z specifications.
+  suppressed counts baseline matches when a baseline is supplied.
+* missing means no slot was found. Search starts at the owner's node_modules
+  and walks ancestor directories up to the project root. Paths are case
+  sensitive. The empty owner string denotes the root.
+* broken-link means a linked slot lacks a directly referenced package
+  record in the same lockfile. pin-unverified means the nearest record
+  lacks the requested exact version or has a different version. A nearer
+  record shadows a matching ancestor.
+* Reports include package names and paths. Keep reports for private
+  projects private. Dependency URLs and arbitrary spec values are omitted.
+
+## Limits and tests
+
+Use npm lockfile v2 or v3 with a packages map and a root record, up to
+32 MiB, with project-relative forward-slash paths up to 4096 characters.
+External workspaces using parent paths are unsupported. Ranges, aliases,
+prerelease versions and file specs receive presence and link checks only.
+The tool checks declarations remaining in the lockfile. It cannot infer
+deleted declarations or validate registry contents, integrity, platform
+compatibility or npm's full dependency resolution. It scans all records
+regardless of reachability and omit flags.
+
+Run `python -m unittest -v` from the extracted source directory.
+The tests use temporary local files. MIT license.
