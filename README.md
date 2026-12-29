@@ -37,6 +37,32 @@ location, dependency name, rule, slot, alias and exact pin count as the same
 finding. Changes between two non-exact specs do not change this identity.
 Check the complete report when upgrading dependencies.
 
+## Detect stale declarations after editing package.json
+
+Removing an optional dependency can leave a stale lockfile even when
+npm ci succeeds. See [npm #10442](https://github.com/npm/cli/issues/10442).
+Compare explicit owner locations against trusted directories containing
+package.json. Use a dot for the root owner and a workspace's actual
+packages-map key for a workspace. Supply each owner once.
+
+```sh
+python optional_gap.py --declarations . .
+python optional_gap.py package-lock.json --declarations . . --declarations packages/ui packages/ui --json
+```
+
+Directories are relative to your current directory or absolute. Each
+manifest is limited to 1 MiB. Links on disk can be followed. Check the
+owner-to-directory mapping yourself. A missing owner or a link record
+in the lockfile gives exit 2.
+
+This standalone mode compares optionalDependencies only. It counts each
+owner and dependency pair once. Exit 1 means lock-only (absent in the
+manifest), manifest-only (absent in the lock record), or spec-drift
+(different strings). Reports omit spec values. Equivalent ranges or
+normalized file paths can differ in spelling. Review the diff before
+regenerating. Exit 0 means equal declarations. Run the default scan
+separately to check the corresponding dependency slots.
+
 ## Check platform aliases after an upgrade
 
 A wrapper package can request a platform binary using an npm alias.

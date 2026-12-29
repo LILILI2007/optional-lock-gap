@@ -173,6 +173,45 @@ def manifest(path):
     return data
 
 
+def declarations(filename, pairs):
+    packages = load(filename)
+    seen = set()
+    rows = []
+    checked = 0
+
+    def entries(record):
+        deps = record.get("optionalDependencies", {})
+        if not isinstance(deps, dict):
+            raise ValueError("Expected optionalDependencies map")
+        for name, spec in deps.items():
+            if (not ALIAS.fullmatch(name) or name.split("/")[-1] in (".", "..")
+                    or not isinstance(spec, str) or not spec):
+                raise ValueError("Invalid optional dependency declaration")
+        return deps
+
+    for owner, directory in pairs:
+        owner = "" if owner == "." else owner
+        if owner in seen:
+            raise ValueError("Duplicate owner")
+        seen.add(owner)
+        if owner not in packages or packages[owner].get("link"):
+            raise ValueError("Expected an existing non-link owner record")
+        locked = entries(packages[owner])
+        current = entries(manifest(Path(directory)))
+        for name in sorted(locked.keys() | current.keys()):
+            checked += 1
+            if name not in current:
+                rule = "lock-only"
+            elif name not in locked:
+                rule = "manifest-only"
+            elif current[name] != locked[name]:
+                rule = "spec-drift"
+            else:
+                continue
+            rows.append(dict(owner=owner, dependency=name, rule=rule))
+    return dict(owners=len(seen), checked=checked, findings=rows)
+
+
 def file_issue(path):
     try:
         info = path.stat()
@@ -244,6 +283,8 @@ def main():
     parser.add_argument("lockfile", nargs="?", help="defaults to package-lock.json")
     parser.add_argument("--installed", nargs=3, metavar=("MODULES", "OWNER", "DEPENDENCY"),
                         help="require one exact optional package in a trusted node_modules")
+    parser.add_argument("--declarations", nargs=2, action="append", metavar=("OWNER", "DIR"),
+                        help="compare locked declarations with DIR/package.json, repeatable")
     parser.add_argument("--target", nargs=5, metavar=("OWNER", "DEP", "OS", "CPU", "LIBC"),
                         help="check one locked optional dependency, use . for root and none for no libc")
     parser.add_argument("--require-file", metavar="PATH",
@@ -252,7 +293,11 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
-        if args.target:
+        if args.declarations:
+            if args.installed or args.baseline is not None or args.require_file is not None or args.target:
+                parser.error("--declarations requires a standalone lockfile check")
+            report = declarations(args.lockfile or "package-lock.json", args.declarations)
+        elif args.target:
             if args.installed or args.baseline is not None or args.require_file is not None:
                 parser.error("--target requires a standalone lockfile check")
             report = check_target(args.lockfile or "package-lock.json", *args.target)
@@ -269,6 +314,10 @@ def main():
         return 2
     if args.json:
         print(json.dumps(report, indent=2))
+    elif args.declarations:
+        for row in report["findings"]:
+            print(ascii(row["owner"] or "."), row["rule"], ascii(row["dependency"]))
+        print("Owners:", report["owners"], "Declarations:", report["checked"])
     else:
         if args.target:
             print("Target", ascii(report["target"]))

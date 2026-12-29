@@ -186,6 +186,40 @@ class Checks(unittest.TestCase):
         args[1] = "node_modules/b"
         self.assertEqual(self.run_cli(*args).returncode, 2)
 
+    def declaration(self, before, after, *args):
+        self.write({"": before})
+        self.path.with_name("package.json").write_text(json.dumps(after))
+        return self.run_cli("--declarations", ".", ".", *args)
+
+    def test_removed_declaration(self):
+        result = self.declaration(owner(), {}, "--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["findings"],
+                         [dict(owner="", rule="lock-only", dependency="@os/tool")])
+
+    def test_added_declaration(self):
+        result = self.declaration({}, owner())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"manifest-only", result.stdout)
+
+    def test_spec_redaction(self):
+        for args in ([], ["--json"]):
+            result = self.declaration(owner("file:secret"), owner("file:private"), *args)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"spec-drift", result.stdout)
+            self.assertNotIn(b"file:", result.stdout + result.stderr)
+
+    def test_same_declarations_without_slot(self):
+        result = self.declaration(owner(), owner(), "--json")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), dict(owners=1, checked=1, findings=[]))
+
+    def test_reject_declaration_errors(self):
+        for args in (["--declarations", ".", "."], ["--declarations", "missing", "."],
+                     ["--baseline", "other"], ["--target", ".", "x", "linux", "x64", "musl"]):
+            self.assertEqual(self.declaration({}, {}, *args).returncode, 2)
+        self.assertEqual(self.declaration({}, owner(None)).returncode, 2)
+
     def test_empty(self):
         self.assertEqual(scan(self.write({"": {}})), dict(checked=0, exact_pins=0, findings=[]))
 
