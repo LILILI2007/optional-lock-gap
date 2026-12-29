@@ -145,6 +145,47 @@ class Checks(unittest.TestCase):
         return subprocess.run([sys.executable, str(Path(__file__).with_name("optional_gap.py")),
                                *args], cwd=self.path.parent, capture_output=True)
 
+    def target(self, fields, *args, code=1):
+        self.write({"": owner(), ROOT: dict(GOOD, **fields)})
+        result = self.run_cli("--json", "--target", ".", "@os/tool", "android",
+                              "arm64", "none", *args)
+        self.assertEqual(result.returncode, code, result.stderr)
+        if code != 2:
+            return [r["rule"] for r in json.loads(result.stdout)["findings"]]
+
+    def test_platform(self):
+        self.assertEqual(self.target(dict(os=["linux"], cpu=["arm64"])), ["os-excluded"])
+
+    def test_negation(self):
+        self.assertEqual(self.target(dict(cpu=["arm64", "!arm64"], libc="musl")),
+                         ["cpu-excluded", "libc-excluded"])
+
+    def test_permitted(self):
+        self.target(dict(cpu="any", os=["!linux"]), code=0)
+
+    def test_absent(self):
+        self.target({}, code=0)
+
+    def test_invalid_rules(self):
+        self.target(dict(os=[None]), code=2)
+        self.target(dict(cpu={}), code=2)
+
+    def test_incompatible_target(self):
+        self.target({}, "--baseline", "other", code=2)
+
+    def test_specific_slot(self):
+        self.write({"": owner(), ROOT: GOOD, "node_modules/a": owner(),
+                    "node_modules/a/" + ROOT: dict(version="0.1.0", os="linux")})
+        args = ["--target", "node_modules/a", "@os/tool", "android", "arm64", "none", "--json"]
+        result = self.run_cli(*args)
+        self.assertEqual(result.returncode, 1)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["checked"], 1)
+        self.assertEqual([row["rule"] for row in data["findings"]],
+                         ["pin-unverified", "os-excluded"])
+        args[1] = "node_modules/b"
+        self.assertEqual(self.run_cli(*args).returncode, 2)
+
     def test_empty(self):
         self.assertEqual(scan(self.write({"": {}})), dict(checked=0, exact_pins=0, findings=[]))
 

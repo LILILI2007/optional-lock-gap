@@ -77,14 +77,21 @@ def exact_spec(spec):
 
 
 def scan(filename):
-    packages = load(filename)
+    return inspect_packages(load(filename))
+
+
+def inspect_packages(packages, focus=None):
     rows = []
     checked = pins = 0
     for owner, record in sorted(packages.items()):
+        if focus and owner != focus[0]:
+            continue
         deps = record.get("optionalDependencies", {})
         if not isinstance(deps, dict):
             raise ValueError("Expected optionalDependencies map")
         for name, spec in sorted(deps.items()):
+            if focus and name != focus[1]:
+                continue
             if (not NAME.fullmatch(name) or name.split("/")[-1] in (".", "..")
                     or not isinstance(spec, str) or not spec):
                 raise ValueError("Invalid optional dependency")
@@ -109,6 +116,40 @@ def scan(filename):
                 row["alias"] = alias
             rows.append(row)
     return dict(checked=checked, exact_pins=pins, findings=rows)
+
+
+def allows(value, rules):
+    if isinstance(rules, str):
+        rules = [rules]
+    if not isinstance(rules, list) or any(
+            not isinstance(item, str) or not re.fullmatch(r"!?[A-Za-z0-9_.-]+", item)
+            for item in rules):
+        raise ValueError("Invalid platform constraints")
+    if value is None or "!" + value in rules:
+        return False
+    return (rules == ["any"] or value in rules or
+            all(item.startswith("!") for item in rules))
+
+
+def check_target(filename, owner, dependency, system, cpu, libc):
+    if owner == ".":
+        owner = ""
+    if not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", value)
+               for value in (system, cpu, libc)):
+        raise ValueError("Expected target platform names")
+    packages = load(filename)
+    report = inspect_packages(packages, (owner, dependency))
+    if not report["checked"]:
+        raise ValueError("Expected a declared optional dependency at this owner")
+    slot, target = nearest(packages, owner, dependency)
+    values = dict(os=system, cpu=cpu, libc=None if libc == "none" else libc)
+    report["target"] = dict(owner=owner, dependency=dependency, slot=slot, **values)
+    if target is not None:
+        for field, value in values.items():
+            if field in target and not allows(value, target[field]):
+                report["findings"].append(dict(owner=owner, dependency=dependency,
+                                                slot=slot, rule=field + "-excluded"))
+    return report
 
 
 def compare(filename, baseline=None):
@@ -203,13 +244,19 @@ def main():
     parser.add_argument("lockfile", nargs="?", help="defaults to package-lock.json")
     parser.add_argument("--installed", nargs=3, metavar=("MODULES", "OWNER", "DEPENDENCY"),
                         help="require one exact optional package in a trusted node_modules")
+    parser.add_argument("--target", nargs=5, metavar=("OWNER", "DEP", "OS", "CPU", "LIBC"),
+                        help="check one locked optional dependency, use . for root and none for no libc")
     parser.add_argument("--require-file", metavar="PATH",
                         help="require a nonempty regular file inside the installed dependency")
     parser.add_argument("--baseline", help="suppress identical findings from another lockfile")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
-        if args.installed:
+        if args.target:
+            if args.installed or args.baseline is not None or args.require_file is not None:
+                parser.error("--target requires a standalone lockfile check")
+            report = check_target(args.lockfile or "package-lock.json", *args.target)
+        elif args.installed:
             if args.lockfile is not None or args.baseline is not None:
                 parser.error("--installed cannot be combined with a lockfile or --baseline")
             report = installed(*args.installed, required_file=args.require_file)
@@ -223,6 +270,8 @@ def main():
     if args.json:
         print(json.dumps(report, indent=2))
     else:
+        if args.target:
+            print("Target", ascii(report["target"]))
         if args.require_file:
             print("Required file:", ascii(args.require_file))
         if "installed" in report and not report["findings"]:

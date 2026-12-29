@@ -50,6 +50,38 @@ This pattern occurs in the Codex CLI. A [reported stale Windows binary](https://
 illustrates why versions matter. Lockfile checks cannot detect stale
 files on disk. Use the separate installed check below.
 
+## Will npm skip a binary that the launcher expects?
+
+Choose one optional dependency that the wrapper needs on a specific
+target. A launcher may map Android to a Linux binary while npm still
+checks Android. See [Codex #37262](https://github.com/openai/codex/issues/37262).
+
+```sh
+python optional_gap.py package-lock.json --target node_modules/demo @demo/linux-arm64 android arm64 none --json
+python optional_gap.py --target . target-demo linux arm64 musl
+```
+
+Supply the owner location from the packages map (a dot for the root),
+dependency key, Node platform, architecture and libc. Use none when the
+target has no known libc. For example, if node_modules/demo declares
+@demo/linux-arm64 and its nearest slot lists only linux under os,
+the first command reports os-excluded. A missing declaration is an
+input error. Use this mode separately from --baseline and --installed.
+
+The report checks only that declaration. It includes ordinary slot,
+alias and pin findings plus os-excluded, cpu-excluded or libc-excluded.
+A field may be a string or list. Negative entries such as !arm64 veto
+matches. If positive entries exist, one must match. A single any
+accepts a known value. An explicit libc rule requires a known libc.
+Omitted fields impose no restriction. Values are case sensitive.
+Missing lockfile metadata can hide real restrictions.
+
+Exit 0 means no recorded objection for that slot. Parent package
+restrictions, scripts, npm configuration, registry availability and
+binary compatibility remain outside this check. Validate on the target.
+Tested against npm 11.16.0 offline installs on Windows with OS, CPU
+and libc overrides.
+
 ## Check an installed package
 
 If a CLI fails after installation, choose the optional dependency your
@@ -156,7 +188,7 @@ External workspaces using parent paths are unsupported. Ranges, tags, versions
 with build metadata (+suffix), non-exact aliases and file specs receive presence and link checks only.
 The tool checks declarations remaining in the lockfile. It cannot infer
 deleted declarations or validate registry contents, integrity, platform
-compatibility or npm's full dependency resolution. It scans all records
+compatibility or npm's full dependency resolution. The default check scans all records
 regardless of reachability and omit flags.
 
 Run `python -m unittest -v` from the extracted source directory.
