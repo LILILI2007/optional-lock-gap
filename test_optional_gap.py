@@ -36,6 +36,44 @@ class Installed(unittest.TestCase):
         return subprocess.run([sys.executable, str(Path(__file__).with_name("optional_gap.py")),
                                "--installed", *self.args, "--json", *extra], capture_output=True)
 
+    def test_machine(self):
+        self.write(self.outer, self.good)
+        path = self.outer / "tool.exe"
+        args = ["--require-file", "tool.exe", "--pe-machine"]
+        for machine, code, magic in [("ia32", 0x14C, 0x10B), ("x64", 0x8664, 0x20B),
+                                     ("arm64", 0xAA64, 0x20B), ("0x9999", 0x9999, 0x20B)]:
+            stub = b"MZ" + bytes(58) + (128).to_bytes(4, "little") + bytes(64)
+            coff = b"PE\0\0" + code.to_bytes(2, "little") + bytes(14) + b"\xe0\0\0\0"
+            path.write_bytes(stub + coff + magic.to_bytes(2, "little") + bytes(222))
+            result = self.cli(*args, "x64")
+            self.assertEqual(result.returncode, int(machine != "x64"), result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["installed"]["actual_machine"], machine)
+            if machine != "x64":
+                self.assertEqual(report["findings"][0]["rule"], "machine-mismatch")
+
+    def test_machine_bad_headers(self):
+        self.write(self.outer, self.good)
+        path = self.outer / "tool.exe"
+        stub = b"MZ" + bytes(58) + (64).to_bytes(4, "little")
+        header = b"PE\0\0\x64\x86" + bytes(14) + b"\xe0\0\0\0"
+        for payload in [b"hello", b"MZ", stub + bytes(128), stub + header + b"\x0b\x02",
+                        stub + header + b"\x0b\x01" + bytes(222), b"MZ" + b"\xff"*96]:
+            path.write_bytes(payload)
+            self.assertFalse(installed(*self.args, "tool.exe")["findings"])
+            row = installed(*self.args, "tool.exe", "x64")["findings"][0]
+            self.assertEqual(row["rule"], "invalid-pe")
+            self.assertIsNone(row["actual_machine"])
+
+    def test_machine_precedence(self):
+        self.assertEqual(self.cli("--pe-machine", "arm64").returncode, 2)
+        self.assertEqual(self.cli("--require-file", "x", "--pe-machine", "bad").returncode, 2)
+        self.write(self.outer, self.good)
+        self.write(self.inner, dict(self.good, version="2.0.0"))
+        row = installed(*self.args, "x", "x64")["findings"][0]
+        self.assertEqual(row["rule"], "pin-unverified")
+        self.assertNotIn("actual_machine", row)
+
     def test_outer(self):
         self.write(self.outer, self.good)
         result = self.cli()

@@ -161,6 +161,32 @@ Empty components, trailing dots and Windows device names are rejected.
 Links are followed. A passing result says nothing about permissions,
 authenticity, architecture or whether the file will run.
 
+### Check the Windows machine type without running the file
+
+When a launcher reports an invalid Win32 application, first check which
+installed binary the wrapper selects. A nonempty file can still be text
+or target the wrong architecture. For an example of the symptom see
+[Codex #24752](https://github.com/openai/codex/issues/24752).
+
+```sh
+python optional_gap.py --installed node_modules esbuild @esbuild/win32-x64 --require-file esbuild.exe --pe-machine x64 --json
+```
+
+Use ia32, x64 or arm64 for the expected native build. The check reads
+the DOS and PE signatures, [COFF machine field](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#machine-types),
+optional header bounds and PE32/PE32+ magic. No program is launched.
+Package and file findings take precedence. Once the header is read,
+compare `expected_machine` and `actual_machine` in the installed record.
+
+* `invalid-pe` means a basic header check failed. The actual value is null.
+* `machine-mismatch` means the machine differs from the requested one.
+  Other machine codes are reported in hexadecimal.
+
+Check the intended platform and compare with a fresh install in a
+separate directory. Use trusted installations. This is a header check
+for native binaries. It cannot validate the whole image, managed-code
+targets, emulation, runtime dependencies or whether Windows will load it.
+
 ## Try a missing dependency
 
 Save this minimal lockfile as example.json and run

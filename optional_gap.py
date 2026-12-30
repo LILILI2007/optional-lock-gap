@@ -224,8 +224,39 @@ def file_issue(path):
     return None
 
 
-def installed(modules, owner, name, required_file=None):
+MACHINES = {0x014C: "ia32", 0x8664: "x64", 0xAA64: "arm64"}
+
+
+def read_pe_machine(path):
+    """Read the PE signature and COFF machine without loading the image."""
+    with path.open("rb") as stream:
+        dos = stream.read(64)
+        if len(dos) != 64 or dos[:2] != b"MZ":
+            return None
+        offset = int.from_bytes(dos[60:64], "little")
+        size = stream.seek(0, 2)
+        if offset < 64 or offset + 26 > size:
+            return None
+        stream.seek(offset)
+        header = stream.read(26)
+        if len(header) != 26 or header[:4] != b"PE\0\0":
+            return None
+        optional_size = int.from_bytes(header[20:22], "little")
+        if optional_size < 2 or offset + 24 + optional_size > size:
+            return None
+        code = int.from_bytes(header[4:6], "little")
+        magic = int.from_bytes(header[24:26], "little")
+        if magic not in (0x10B, 0x20B):
+            return None
+        if code in MACHINES and (code == 0x014C) != (magic == 0x10B):
+            return None
+        return MACHINES.get(code, f"0x{code:04x}")
+
+
+def installed(modules, owner, name, required_file=None, pe_machine=None):
     """Check one expressly required package in a trusted installation."""
+    if pe_machine is not None and (not required_file or pe_machine not in MACHINES.values()):
+        raise ValueError("Expected a required file and a supported PE machine")
     for key in (owner, name):
         if not ALIAS.fullmatch(key) or any(part.endswith(".") for part in key.split("/")):
             raise ValueError("Expected a package name or @scope/package")
@@ -272,6 +303,15 @@ def installed(modules, owner, name, required_file=None):
     row = dict(owner=owner, dependency=name, slot=slot, pin=pin)
     if required_file:
         row["required_file"] = required_file
+    if pe_machine:
+        row["expected_machine"] = pe_machine
+        if not rule:
+            actual = read_pe_machine(path / required_file)
+            row["actual_machine"] = actual
+            if actual is None:
+                rule = "invalid-pe"
+            elif actual != pe_machine:
+                rule = "machine-mismatch"
     if alias:
         row["alias"] = alias
     return dict(checked=1, exact_pins=1, installed=row,
@@ -287,11 +327,15 @@ def main():
                         help="compare locked declarations with DIR/package.json, repeatable")
     parser.add_argument("--target", nargs=5, metavar=("OWNER", "DEP", "OS", "CPU", "LIBC"),
                         help="check one locked optional dependency, use . for root and none for no libc")
+    parser.add_argument("--pe-machine", choices=sorted(MACHINES.values()),
+                        help="check the Windows PE machine of --require-file without running it")
     parser.add_argument("--require-file", metavar="PATH",
                         help="require a nonempty regular file inside the installed dependency")
     parser.add_argument("--baseline", help="suppress identical findings from another lockfile")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.pe_machine and not args.require_file:
+        parser.error("--pe-machine requires --require-file and --installed")
     try:
         if args.declarations:
             if args.installed or args.baseline is not None or args.require_file is not None or args.target:
@@ -304,7 +348,7 @@ def main():
         elif args.installed:
             if args.lockfile is not None or args.baseline is not None:
                 parser.error("--installed cannot be combined with a lockfile or --baseline")
-            report = installed(*args.installed, required_file=args.require_file)
+            report = installed(*args.installed, required_file=args.require_file, pe_machine=args.pe_machine)
         elif args.require_file is not None:
             parser.error("--require-file requires --installed")
         else:
@@ -323,6 +367,9 @@ def main():
             print("Target", ascii(report["target"]))
         if args.require_file:
             print("Required file:", ascii(args.require_file))
+        if args.pe_machine and "actual_machine" in report["installed"]:
+            print("PE machine:", report["installed"]["actual_machine"] or "invalid",
+                  "expected", args.pe_machine)
         if "installed" in report and not report["findings"]:
             match = report["installed"]
             print("Matched", ascii(match["slot"]), match["pin"])
