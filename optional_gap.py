@@ -253,8 +253,36 @@ def read_pe_machine(path):
         return MACHINES.get(code, f"0x{code:04x}")
 
 
-def installed(modules, owner, name, required_file=None, pe_machine=None):
+ELF_MACHINES = {3: "ia32", 40: "arm", 62: "x64", 183: "arm64"}
+
+
+def read_elf_machine(path):
+    """Inspect a little-endian executable or shared object without loading it."""
+    with path.open("rb") as stream:
+        header = stream.read(64)
+    if len(header) < 52 or header[:4] != b"\x7fELF" or header[5:7] != b"\x01\x01":
+        return None
+    elf_class = header[4]
+    if elf_class not in (1, 2):
+        return None
+    size, offset = (52, 40) if elf_class == 1 else (64, 52)
+    if len(header) < size or int.from_bytes(header[offset:offset+2], "little") != size:
+        return None
+    if int.from_bytes(header[16:18], "little") not in (2, 3):
+        return None
+    if int.from_bytes(header[20:24], "little") != 1:
+        return None
+    code = int.from_bytes(header[18:20], "little")
+    if not code or (code in ELF_MACHINES and (code in (3, 40)) != (elf_class == 1)):
+        return None
+    return ELF_MACHINES.get(code, f"0x{code:04x}")
+
+
+def installed(modules, owner, name, required_file=None, pe_machine=None, elf_machine=None):
     """Check one expressly required package in a trusted installation."""
+    if elf_machine is not None and (
+            pe_machine is not None or not required_file or elf_machine not in ELF_MACHINES.values()):
+        raise ValueError("Expected a required file and a single supported ELF machine")
     if pe_machine is not None and (not required_file or pe_machine not in MACHINES.values()):
         raise ValueError("Expected a required file and a supported PE machine")
     for key in (owner, name):
@@ -303,14 +331,16 @@ def installed(modules, owner, name, required_file=None, pe_machine=None):
     row = dict(owner=owner, dependency=name, slot=slot, pin=pin)
     if required_file:
         row["required_file"] = required_file
-    if pe_machine:
-        row["expected_machine"] = pe_machine
+    expected = pe_machine or elf_machine
+    if expected:
+        row["expected_machine"] = expected
         if not rule:
-            actual = read_pe_machine(path / required_file)
+            reader = read_pe_machine if pe_machine else read_elf_machine
+            actual = reader(path / required_file)
             row["actual_machine"] = actual
             if actual is None:
-                rule = "invalid-pe"
-            elif actual != pe_machine:
+                rule = "invalid-pe" if pe_machine else "invalid-elf"
+            elif actual != expected:
                 rule = "machine-mismatch"
     if alias:
         row["alias"] = alias
@@ -327,13 +357,18 @@ def main():
                         help="compare locked declarations with DIR/package.json, repeatable")
     parser.add_argument("--target", nargs=5, metavar=("OWNER", "DEP", "OS", "CPU", "LIBC"),
                         help="check one locked optional dependency, use . for root and none for no libc")
-    parser.add_argument("--pe-machine", choices=sorted(MACHINES.values()),
+    machine = parser.add_mutually_exclusive_group()
+    machine.add_argument("--elf-machine", choices=sorted(ELF_MACHINES.values()),
+                         help="check the little-endian ELF machine of --require-file without running it")
+    machine.add_argument("--pe-machine", choices=sorted(MACHINES.values()),
                         help="check the Windows PE machine of --require-file without running it")
     parser.add_argument("--require-file", metavar="PATH",
                         help="require a nonempty regular file inside the installed dependency")
     parser.add_argument("--baseline", help="suppress identical findings from another lockfile")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.elf_machine and not args.require_file:
+        parser.error("--elf-machine requires --require-file and --installed")
     if args.pe_machine and not args.require_file:
         parser.error("--pe-machine requires --require-file and --installed")
     try:
@@ -348,7 +383,8 @@ def main():
         elif args.installed:
             if args.lockfile is not None or args.baseline is not None:
                 parser.error("--installed cannot be combined with a lockfile or --baseline")
-            report = installed(*args.installed, required_file=args.require_file, pe_machine=args.pe_machine)
+            report = installed(*args.installed, required_file=args.require_file,
+                               pe_machine=args.pe_machine, elf_machine=args.elf_machine)
         elif args.require_file is not None:
             parser.error("--require-file requires --installed")
         else:
@@ -367,9 +403,9 @@ def main():
             print("Target", ascii(report["target"]))
         if args.require_file:
             print("Required file:", ascii(args.require_file))
-        if args.pe_machine and "actual_machine" in report["installed"]:
-            print("PE machine:", report["installed"]["actual_machine"] or "invalid",
-                  "expected", args.pe_machine)
+        if (args.pe_machine or args.elf_machine) and "actual_machine" in report["installed"]:
+            print("PE machine:" if args.pe_machine else "ELF machine:", report["installed"]["actual_machine"] or "invalid",
+                  "expected", args.pe_machine or args.elf_machine)
         if "installed" in report and not report["findings"]:
             match = report["installed"]
             print("Matched", ascii(match["slot"]), match["pin"])

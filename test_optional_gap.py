@@ -36,6 +36,49 @@ class Installed(unittest.TestCase):
         return subprocess.run([sys.executable, str(Path(__file__).with_name("optional_gap.py")),
                                "--installed", *self.args, "--json", *extra], capture_output=True)
 
+    @staticmethod
+    def elf(code=62, bits=2):
+        size, offset = (52, 40) if bits == 1 else (64, 52)
+        data = bytearray(size)
+        data[:7] = b"\x7fELF" + bytes([bits, 1, 1])
+        data[16] = 3
+        data[18:20] = code.to_bytes(2, "little")
+        data[20] = 1
+        data[offset] = size
+        return data
+
+    def test_elf_machine(self):
+        self.write(self.outer, self.good)
+        for code, bits, name in [(3, 1, "ia32"), (40, 1, "arm"), (183, 2, "arm64"),
+                                 (62, 2, "x64"), (243, 2, "0x00f3")]:
+            (self.outer / "binary").write_bytes(self.elf(code, bits))
+            result = self.cli("--require-file", "binary", "--elf-machine", "x64")
+            self.assertEqual(result.returncode, int(name != "x64"), result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["installed"]["actual_machine"], name)
+            if name != "x64":
+                self.assertEqual(report["findings"][0]["rule"], "machine-mismatch")
+
+    def test_invalid_elf(self):
+        self.write(self.outer, self.good)
+        cases = [b"text", self.elf()[:-1], self.elf(62, 1), self.elf(40), self.elf(0)]
+        for index in (0, 4, 5, 6, 16, 20, 52):
+            data = self.elf()
+            data[index] = 0
+            cases.append(data)
+        for data in cases:
+            (self.outer / "binary").write_bytes(data)
+            row = installed(*self.args, "binary", elf_machine="x64")["findings"][0]
+            self.assertEqual(row["rule"], "invalid-elf")
+            self.assertIsNone(row["actual_machine"])
+
+    def test_elf_options(self):
+        self.assertEqual(self.cli("--elf-machine", "arm").returncode, 2)
+        self.assertEqual(self.cli("--require-file", "x", "--pe-machine", "x64",
+                                  "--elf-machine", "x64").returncode, 2)
+        with self.assertRaises(ValueError):
+            installed(*self.args, "binary", "x64", "x64")
+
     def test_machine(self):
         self.write(self.outer, self.good)
         path = self.outer / "tool.exe"

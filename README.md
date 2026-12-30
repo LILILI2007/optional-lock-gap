@@ -161,6 +161,27 @@ Empty components, trailing dots and Windows device names are rejected.
 Links are followed. A passing result says nothing about permissions,
 authenticity, architecture or whether the file will run.
 
+### Check a Linux binary before deploying node_modules
+
+On the build host, inspect the file for the intended deployment CPU.
+For example, after installing esbuild for Linux x64, run
+
+```sh
+python optional_gap.py --installed node_modules esbuild @esbuild/linux-x64 --require-file bin/esbuild --elf-machine x64 --json
+```
+
+Choose `ia32`, `arm`, `x64` or `arm64`. This reads up to 64 bytes of the
+[ELF header](https://www.man7.org/linux/man-pages/man5/elf.5.html) without
+executing the file. Package and file errors take precedence. A different
+machine produces `machine-mismatch`. Compare `expected_machine` with
+`actual_machine` (hex for unknown codes). An unsupported or malformed
+header produces `invalid-elf` with a null actual value.
+
+Only conventional little-endian 32/64-bit executables and shared objects
+are supported. Big-endian and x32 ABI builds are excluded. A match does
+not verify the OS, libc, dynamic loader, permissions, file integrity or
+runtime compatibility. Choose only one of `--elf-machine` and `--pe-machine`.
+
 ### Check the Windows machine type without running the file
 
 When a launcher reports an invalid Win32 application, first check which
